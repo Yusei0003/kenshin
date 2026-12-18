@@ -376,6 +376,21 @@ table.grid tbody tr:nth-child(even){background:#f8fbfb}
 #askDlg{z-index:9500}
 .grpbox{margin-top:10px;border:1px solid var(--line);border-radius:4px;padding:6px 12px;background:#fafcfc}
 .grpbox summary{cursor:pointer;font-weight:bold;font-size:13.5px}
+.lgcols{display:grid;grid-template-columns:1fr 1.3fr;gap:16px;align-items:start}
+@media (max-width:1000px){.lgcols{grid-template-columns:1fr}}
+.lgcol h3{margin:4px 0 6px;font-size:14.5px}
+.lgtbl{border-collapse:collapse;width:100%;margin-top:8px;font-size:13px}
+.lgtbl th,.lgtbl td{border:1px solid var(--line);padding:2px 4px}
+.lgtbl th{background:#eaf3f4}
+.lgtbl td:first-child{text-align:right;width:36px}
+.lgtbl input[type=text]{width:100%;box-sizing:border-box}
+.lgtbl input{padding:2px 5px;min-height:0;height:auto;font-size:13px}
+.lgscroll{max-height:460px;overflow:auto;margin-top:8px;border:1px solid var(--line)}
+.lgscroll .lgtbl{margin-top:0}
+.lgscroll th{position:sticky;top:0}
+.lgtbl .nowrap{white-space:nowrap}
+button.btn.sm{padding:1px 7px;font-size:12px;margin:0 1px}
+.warn-t{color:#b3261e;font-weight:bold}
 .grptbl{font-size:13px;margin-top:4px}
 .grptbl select{font-size:13px;max-width:260px}
 .grptbl tr.grpm td{background:#fff8d6}
@@ -650,6 +665,12 @@ nav button .tabmark.warn{background:var(--warn);color:#fff}
 
 <!-- ================= 7. 予約状況の取込 ================= -->
 <section class="page" id="p7">
+  <div class="panel" id="lgPanel">
+    <h2>予約システム（LGパソコン）に入れるCSV</h2>
+    <p class="hint" style="margin-top:0">予約を始める前に、予約システムへ取り込む<strong>名簿CSV</strong>（対象者だけ）と<strong>リストCSV</strong>（予約の選択肢）を作ります。どちらも <strong>Shift_JIS・見出しの行なし</strong>で出力します。</p>
+    <div class="row" style="margin-top:0"><label>検診 <select id="lgKenshin"></select></label></div>
+    <div id="lgBody" class="lgcols"></div>
+  </div>
   <div class="panel">
     <h2>予約状況ファイルの取込</h2>
     <p class="hint">
@@ -1488,7 +1509,9 @@ var FIELDS = [
     aliases:["身分","雇用区分","職員区分","勤務形態","区分名","区分"] },
   { key:"active",  label:"在職",       required:false, aliases:["在職","在籍","在職区分","在職フラグ"] },
   { key:"insNo",   label:"組合員証記号番号", required:false, aliases:["社保","組合員証","記号番号","組合員証記号番号","保険証番号"] },
-  { key:"section", label:"係名",       required:false, aliases:["係名","係","担当名"] }
+  { key:"section", label:"係名",       required:false, aliases:["係名","係","担当名"] },
+  { key:"password",label:"パスワード（予約システム）", required:false,   // 予約システム（LGパソコン）に入れる名簿CSVで使います
+    aliases:["パスワード","予約パスワード","暗証番号","PW","ＰＷ"] }
 ];
 
 /* 受検票の印刷が不要になる「入力」欄の文言（部分一致・空白と全半角は無視） */
@@ -1551,6 +1574,7 @@ var state = {
   survey:     {},        // "取込元:職員番号" -> 未受診状況調査の記録 { st, sentAt, ansAt, reason, memo }
   seikatsuExclude: defaultSeikatsuExclude(),   // 生活習慣病健診の対象外にする雇用区分
   deptGroup: defaultDeptGroup(),               // 「課ごとに出力」でまとめる所属
+  lg: null,                                    // 予約システムに入れるCSV（検診ごとの対象者の条件・入力締切日・リスト）
   svCarry:    {},        // 職員番号 -> 継続免除 { text, since:開始年度, checked:最後に見直した年度, name, dept }（年度をまたいで残す）
   svExempt:   {},        // 職員番号 -> 未受診状況調査の免除 { leave:産休・育休, other:その他, text:その他の内容 }
   dateEdit:   {},        // kenshinId -> { 職員番号: { date:"YYYY-MM-DD", time:受付時間, at:変更した日 } }  1人ずつの受診日の変更
@@ -2133,7 +2157,7 @@ function showPage(id){
   if(id === "p4"){ renderTgTabs(); renderTargets(); }
   if(id === "p9") renderSurvey();
   if(id === "p10") renderSeimitsu();
-  if(id === "p7") NYU_SOURCES.forEach(function(x){ renderNyuCard(x.id); });
+  if(id === "p7"){ NYU_SOURCES.forEach(function(x){ renderNyuCard(x.id); }); renderLg(); }
   if(id === "p8"){ ly.unlocked = false; renderLayoutTab(); }   // 開くたびに確認からやり直します
 }
 
@@ -2397,7 +2421,11 @@ function startRosterPending(label, sheets){
   $("mapPanel").style.display = "";
   var sig = headerSig(state.rawHeader);
   if(state.rosterSig && state.rosterSig === sig && state.rosterMap){
-    state.mapping = JSON.parse(JSON.stringify(state.rosterMap));
+    var savedMap = JSON.parse(JSON.stringify(state.rosterMap)), autoM = state.mapping, usedCol = {};
+    Object.keys(savedMap).forEach(function(k){ if(savedMap[k] >= 0) usedCol[savedMap[k]] = 1; });
+    /* 前回の対応付けのあとで増えた項目（パスワードなど）は、見出しの名前から探します */
+    FIELDS.forEach(function(f){ if(!(f.key in savedMap)) savedMap[f.key] = autoM[f.key] >= 0 && !usedCol[autoM[f.key]] ? autoM[f.key] : -1; });
+    state.mapping = savedMap;
     renderMapping();
     $("mapMsg").innerHTML = '<span class="hint">前回と同じ列の並びだったので、確認を省いてそのまま読み込みました。'
       + "列を直すときは、上で選び直して「この対応付けで取り込む」を押してください。</span>";
@@ -2589,6 +2617,7 @@ function buildEmployees(){
       deptCode: cell(row, "deptCode"),
       deptName: cell(row, "deptName") || NO_DEPT,
       empType: cell(row, "empType"),
+      password: cell(row, "password"),
       age: ageAt(birth, state.baseDate)
     });
   });
@@ -2613,6 +2642,7 @@ function buildEmployees(){
 
 function renderLoaded(){
   $("loadedPanel").style.display = "";
+  renderLg();
 
   var male = state.employees.filter(function(e){ return e.sex === "M"; }).length;
   var female = state.employees.filter(function(e){ return e.sex === "F"; }).length;
@@ -3498,7 +3528,8 @@ function settingsObj(){
     rosterMap: state.rosterMap || null,
     nyuSig: state.nyuSig || {},
     seikatsuExclude: state.seikatsuExclude,
-    deptGroup: state.deptGroup
+    deptGroup: state.deptGroup,
+    lg: state.lg
   };
 }
 
@@ -3530,7 +3561,7 @@ function dataObj(savedAt){
     employees: state.employees.map(function(e){
       return { empNo:e.empNo, name:e.name, kana:e.kana, kanaRaw:e.kanaRaw, insNo:e.insNo,
                section:e.section, birth:e.birth ? isoOf(e.birth) : "", sex:e.sex,
-               deptCode:e.deptCode, deptName:e.deptName, empType:e.empType };
+               deptCode:e.deptCode, deptName:e.deptName, empType:e.empType, password:e.password || "" };
     }),
     loadErrors: state.loadErrors,
     inactive: state.inactive,
@@ -3586,7 +3617,7 @@ function loadData(){
     var b = parseIso(e.birth);
     return { empNo:e.empNo, name:e.name, kana:e.kana, kanaRaw:e.kanaRaw, insNo:e.insNo,
              section:e.section, birth:b, sex:e.sex, deptCode:e.deptCode, deptName:e.deptName,
-             empType:e.empType, age: ageAt(b, state.baseDate) };
+             empType:e.empType, password:e.password || "", age: ageAt(b, state.baseDate) };
   });
   state.loadErrors = Array.isArray(d.loadErrors) ? d.loadErrors : [];
   state.inactive   = Array.isArray(d.inactive)   ? d.inactive   : [];
@@ -3710,6 +3741,256 @@ function renderSaveInfo(){
     + (ks.length ? "　／　予約状況：" + esc(ks.join("・")) : "")
     + (when ? '　<span class="hint">最終保存 ' + when + "</span>" : "");
 }
+
+/* =========================================================================
+   予約システム（LGパソコン）に入れるCSV
+   予約を始める前に、システムへ取り込む「名簿CSV」（対象者だけ）と「リストCSV」（予約の選択肢）を作ります。
+   どちらも Shift_JIS・見出し行なし・改行は CRLF で出力します。
+   名簿CSVの列の並びはシステムによって違うため、出力する前にどのシステムかを聞きます。
+     システム1・3：職員番号, 表示順, 所属コード, 所属名, 氏名, パスワード, 入力締切日
+     システム2・4：職員番号, 表示順, 所属コード, 氏名, パスワード, 入力締切日, 所属名
+   リストCSVはどのシステムも同じ：ID（表示順）, リスト, 選択可能数（-1 は制限なし）
+   ========================================================================= */
+var LG_SYS = {
+  "13": { label:"システム1・3", cols:["empNo", "order", "deptCode", "deptName", "name", "password", "deadline"] },
+  "24": { label:"システム2・4", cols:["empNo", "order", "deptCode", "name", "password", "deadline", "deptName"] }
+};
+/* 初期値は、担当者から受け取った例（リストCSV）のとおりです。毎年、日程に合わせて直します */
+function defaultLg(){
+  var src = {
+    i: { start:1, text:"派遣元自治体で受診\t-1\n他受診機関で受診\t-1\n受診しない\t-1\n【男】6日（火） 7：00～7：15\t6\n【男】6日（火） 7：15～7：30\t6\n【男】6日（火） 7：30～7：45\t6\n【男】6日（火） 7：45～8：00\t6\n【男】6日（火） 8：00～8：15\t6\n【男】6日（火） 8：15～8：30\t6\n【男】6日（火） 8：30～8：45\t6\n【男】6日（火） 8：45～9：00\t6\n【男】6日（火） 9：00～9：15\t6\n【男】6日（火） 9：15～9：30\t6\n【男】6日（火） 9：30～9：45\t8\n【男】6日（火） 9：45～9：55\t8\n【女】7日（水） 7：00～7：15\t6\n【女】7日（水） 7：15～7：30\t6\n【女】7日（水） 7：30～7：45\t6\n【女】7日（水） 7：45～8：00\t6\n【女】7日（水） 8：00～8：15\t6\n【女】7日（水） 8：15～8：30\t6\n【女】7日（水） 8：30～8：45\t7\n【女】7日（水） 8：45～9：00\t7\n【女】7日（水） 9：00～9：15\t7\n【女】7日（水） 9：15～9：30\t7\n【女】7日（水） 9：30～9：45\t8\n【女】7日（水） 9：45～9：55\t8\n【女】21日（水） 7：00～7：15\t6\n【女】21日（水） 7：15～7：30\t6\n【女】21日（水） 7：30～7：45\t6\n【女】21日（水） 7：45～8：00\t6\n【女】21日（水） 8：00～8：15\t6\n【女】21日（水） 8：15～8：30\t6\n【女】21日（水） 8：30～8：45\t7\n【女】21日（水） 8：45～9：00\t7\n【女】21日（水） 9：00～9：15\t7\n【女】21日（水） 9：15～9：30\t7\n【女】21日（水） 9：30～9：45\t8\n【女】21日（水） 9：45～9：55\t8\n【男】22日（木） 7：00～7：15\t6\n【男】22日（木） 7：15～7：30\t6\n【男】22日（木） 7：30～7：45\t6\n【男】22日（木） 7：45～8：00\t6\n【男】22日（木） 8：00～8：15\t6\n【男】22日（木） 8：15～8：30\t6\n【男】22日（木） 8：30～8：45\t6\n【男】22日（木） 8：45～9：00\t6\n【男】22日（木） 9：00～9：15\t6\n【男】22日（木） 9：15～9：30\t6\n【男】22日（木） 9：30～9：45\t8\n【男】22日（木） 9：45～9：55\t8" },
+    fujin: { start:0, text:"受診しない\t-1\n09：30～09：45（35歳以上）\t10\n09：45～10：00（35歳以上）\t10\n10：00～10：15（35歳以上）\t10\n10：15～10：30（35歳以上）\t10\n10：30～10：45（35歳以上）\t10\n10：45～11：00（35歳以上）\t10\n13：00～13：15（35歳以上）\t10\n13：15～13：30（35歳以上）\t10\n13：30～13：45（35歳以上）\t10\n13：45～14：00（35歳以上）\t10\n14：00～14：15（35歳以上）\t10\n14：15～14：30（35歳以上）\t10\n10：00～10：15（20歳以上）\t4\n10：15～10：30（20歳以上）\t4\n10：30～10：45（20歳以上）\t4\n10：45～11：00（20歳以上）\t4\n13：30～13：45（20歳以上）\t4\n13：45～14：00（20歳以上）\t4\n14：00～14：15（20歳以上）\t4\n14：15～14：30（20歳以上）\t4\n他の医療機関で受診予定\t-1\n住民検診で受診予定\t-1\n派遣元で受診\t-1" },
+    seikatsu: { start:1, text:"1月13日（男） 9：00～9：15\t9\n1月13日（男） 9：15～9：30\t9\n1月13日（男） 9：30～9：45\t9\n1月13日（男） 9：45～10：00\t9\n1月13日（男） 10：00～10：15\t9\n1月13日（男） 10：15～10：30\t9\n1月13日（男） 10：30～10：45\t9\n1月13日（男） 10：45～11：00\t9\n1月13日（男） 11：00～11：15\t9\n1月13日（男） 11：15～11：30\t5\n1月13日（女） 13：00～13：15\t9\n1月13日（女） 13：15～13：30\t9\n1月13日（女） 13：30～13：45\t9\n1月13日（女） 13：45～14：00\t9\n1月13日（女） 14：00～14：15\t9\n1月13日（女） 14：15～14：30\t9\n1月14日（女） 9：00～9：15\t9\n1月14日（女） 9：15～9：30\t9\n1月14日（女） 9：30～9：45\t9\n1月14日（女） 9：45～10：00\t9\n1月14日（女） 10：00～10：15\t9\n1月14日（女） 10：15～10：30\t9\n1月14日（女） 10：30～10：45\t9\n1月14日（女） 10：45～11：00\t9\n1月14日（女） 11：00～11：15\t9\n1月14日（女） 11：15～11：30\t5\n1月14日（男） 13：00～13：15\t9\n1月14日（男） 13：15～13：30\t9\n1月14日（男） 13：30～13：45\t9\n1月14日（男） 13：45～14：00\t9\n1月14日（男） 14：00～14：15\t9\n1月14日（男） 14：15～14：30\t9\n1月15日（男） 9：00～9：15\t9\n1月15日（男） 9：15～9：30\t9\n1月15日（男） 9：30～9：45\t9\n1月15日（男） 9：45～10：00\t9\n1月15日（男） 10：00～10：15\t9\n1月15日（男） 10：15～10：30\t9\n1月15日（男） 10：30～10：45\t9\n1月15日（男） 10：45～11：00\t9\n1月15日（男） 11：00～11：15\t9\n1月15日（男） 11：15～11：30\t5\n1月15日（女） 13：00～13：15\t9\n1月15日（女） 13：15～13：30\t9\n1月15日（女） 13：30～13：45\t9\n1月15日（女） 13：45～14：00\t9\n1月15日（女） 14：00～14：15\t9\n1月15日（女） 14：15～14：30\t9\n受診しない\t-1" }
+  };
+  var rule = {
+    i:        { sex:"",  min:35, max:"", part:false },
+    fujin:    { sex:"F", min:20, max:"", part:false },
+    seikatsu: { sex:"",  min:"", max:"", part:true }
+  };
+  var o = {};
+  Object.keys(src).forEach(function(k){
+    o[k] = { start:src[k].start, deadline:"", rule:rule[k], sys:"",
+             list:src[k].text.split("\n").map(function(l){ var p = l.split("\t"); return { text:p[0], cap:+p[1] }; }) };
+  });
+  return o;
+}
+function lgOf(kid){
+  if(!state.lg) state.lg = defaultLg();
+  if(!state.lg[kid]) state.lg[kid] = defaultLg()[kid];
+  return state.lg[kid];
+}
+/* 対象者：名簿の全員から、性別・年齢（年齢の基準日の時点）・身分で絞ります */
+function lgTargets(kid){
+  var g = lgOf(kid), r = g.rule || {};
+  var min = r.min === "" || r.min == null ? null : +r.min, max = r.max === "" || r.max == null ? null : +r.max;
+  return state.employees.filter(function(e){
+    if(r.sex && e.sex !== r.sex) return false;
+    if(min != null && !(e.age >= min)) return false;
+    if(max != null && !(e.age <= max)) return false;
+    if(r.part && seikatsuExcludedBy(e)) return false;
+    return true;
+  }).map(function(e){ return { emp:e }; }).sort(cmpDeptKana);
+}
+/* 整数の列：数字だけのときは先頭の 0 を除いた数にします（そうでなければそのまま） */
+function lgInt(v){
+  var s = toHankaku(String(v == null ? "" : v)).trim();
+  return /^-?\d+$/.test(s) ? String(parseInt(s, 10)) : s;
+}
+function toHankaku(s){ return String(s).replace(/[０-９－]/g, function(c){ return c === "－" ? "-" : String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }); }
+function csvField(v){
+  var s = String(v == null ? "" : v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function csvText(rows){ return rows.map(function(r){ return r.map(csvField).join(","); }).join("\r\n") + "\r\n"; }
+function lgDeadlineText(iso){ var d = parseIso(iso); return d ? fmtDateSlash(d) : ""; }
+function lgRosterRows(kid, sys){
+  var g = lgOf(kid), cols = LG_SYS[sys].cols, dl = lgDeadlineText(g.deadline);
+  return lgTargets(kid).map(function(t, i){
+    var e = t.emp, v = { empNo:lgInt(e.empNo), order:String(i + 1), deptCode:lgInt(e.deptCode), deptName:e.deptName === NO_DEPT ? "" : e.deptName,
+                         name:e.name, password:toHankaku(String(e.password || "")).trim(), deadline:dl };   // パスワードは先頭の0も含めて名簿のまま
+    return cols.map(function(c){ return v[c]; });
+  });
+}
+function lgListRows(kid){
+  var g = lgOf(kid), st = +g.start || 0;
+  return g.list.filter(function(x){ return String(x.text).trim(); }).map(function(x, i){
+    return [String(st + i), String(x.text).trim(), String(x.cap === "" || x.cap == null || isNaN(+x.cap) ? -1 : parseInt(x.cap, 10))];
+  });
+}
+
+/* --- Shift_JIS への変換（ブラウザの TextDecoder で表を作り、逆引きします） --- */
+var SJIS_MAP = null;
+function sjisMap(){
+  if(SJIS_MAP) return SJIS_MAP;
+  var m = {}, dec = new TextDecoder("shift_jis"), hi, lo, ch;
+  for(hi = 0x81; hi <= 0xFC; hi++){
+    if(hi > 0x9F && hi < 0xE0) continue;
+    if(hi === 0xED || hi === 0xEE) continue;   // NEC選定IBM拡張文字は、IBM拡張文字（FA〜FC）のほうで出します
+    for(lo = 0x40; lo <= 0xFC; lo++){
+      if(lo === 0x7F) continue;
+      ch = dec.decode(new Uint8Array([hi, lo]));
+      if(ch.length === 1 && ch !== "\uFFFD" && !(ch in m)) m[ch] = (hi << 8) | lo;
+    }
+  }
+  /* Windows で入力される文字と、同じ見た目の文字のどちらでも出せるようにします（～ ∥ － ￠ ￡ ￢） */
+  [["\uFF5E", "\u301C", 0x8160], ["\u2225", "\u2016", 0x8161], ["\uFF0D", "\u2212", 0x817C], ["\uFFE0", "\u00A2", 0x8191],
+   ["\uFFE1", "\u00A3", 0x8192], ["\uFFE2", "\u00AC", 0x81CA]].forEach(function(x){
+    if(!(x[0] in m)) m[x[0]] = x[2];
+    if(!(x[1] in m)) m[x[1]] = x[2];
+  });
+  SJIS_MAP = m;
+  return m;
+}
+function sjisEncode(text){
+  var m = sjisMap(), out = [], bad = {};
+  for(var i = 0; i < text.length; i++){
+    var c = text.charCodeAt(i), ch = text.charAt(i);
+    if(c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length){ ch = text.substr(i, 2); i++; bad[ch] = 1; out.push(0x3F); continue; }
+    if(c < 0x80){ out.push(c); continue; }
+    if(c >= 0xFF61 && c <= 0xFF9F){ out.push(c - 0xFF61 + 0xA1); continue; }
+    var b = m[ch];
+    if(b == null){ bad[ch] = 1; out.push(0x3F); continue; }
+    out.push(b >> 8, b & 0xFF);
+  }
+  return { bytes:new Uint8Array(out), bad:Object.keys(bad) };
+}
+function lgDownload(rows, name){
+  var enc = sjisEncode(csvText(rows));
+  downloadBlob(new Blob([enc.bytes], { type:"text/csv" }), name);
+  if(enc.bad.length) toast(name + " を出力しました。ただし Shift_JIS にない文字（" + enc.bad.join(" ") + "）は「?」になっています。システムに入れたあとで直してください", true);
+  else toast(name + " を出力しました（" + rows.length + "行）");
+}
+
+/* --- 画面 --- */
+var lgKid = "i";
+var LG_WEEK = "日月火水木金土";
+function lgPad(n){ return (n < 10 ? "0" : "") + n; }
+function lgTime(min, pad){ var h = Math.floor(min / 60); return (pad ? lgPad(h) : String(h)) + "：" + lgPad(min % 60); }
+function lgParseTime(s){ var m = toHankaku(String(s || "")).replace(/：/g, ":").match(/^\s*(\d{1,2}):(\d{2})\s*$/); return m ? +m[1] * 60 + +m[2] : null; }
+/* 時間帯をまとめて作るときのリストの書き方（例に合わせます） */
+function lgSlotText(kid, d, label, a, b){
+  if(kid === "fujin") return lgTime(a, true) + "～" + lgTime(b, true) + "（" + label + "）";
+  var w = d ? "（" + LG_WEEK.charAt(d.getDay()) + "）" : "";
+  if(kid === "seikatsu") return (d ? (d.getMonth() + 1) + "月" + d.getDate() + "日" : "") + "（" + label + "） " + lgTime(a) + "～" + lgTime(b);
+  return "【" + label + "】" + (d ? d.getDate() + "日" + w : "") + " " + lgTime(a) + "～" + lgTime(b);
+}
+function lgMakeSlots(kid, o){
+  var d = parseIso(o.date), a = lgParseTime(o.from), b = lgParseTime(o.to), step = parseInt(o.step, 10), out = [];
+  if(kid !== "fujin" && !d) return { err:"日付を入れてください" };
+  if(!String(o.label || "").trim()) return { err:kid === "fujin" ? "年齢区分（例：35歳以上）を入れてください" : "男・女を入れてください" };
+  if(a == null || b == null || !(b > a)) return { err:"受付の始まりと終わりの時刻を「7:00」の形で入れてください" };
+  if(!(step > 0)) return { err:"1枠の分数を入れてください" };
+  for(var t = a; t < b; t += step) out.push({ text:lgSlotText(kid, d, String(o.label).trim(), t, Math.min(t + step, b)), cap:o.cap === "" ? -1 : parseInt(o.cap, 10) });
+  return { rows:out };
+}
+function renderLg(){
+  if(!$("lgBody")) return;
+  var sel = $("lgKenshin");
+  if(!sel.options.length) sel.innerHTML = NYU_SOURCES.map(function(s){ return '<option value="' + s.id + '">' + esc(s.name) + "</option>"; }).join("");
+  sel.value = lgKid;
+  var g = lgOf(lgKid), r = g.rule || {}, tg = lgTargets(lgKid);
+  var noPw = tg.filter(function(t){ return !String(t.emp.password || "").trim(); }).length;
+  var fu = lgKid === "fujin";
+  var h = '<div class="lgcol"><h3>名簿CSV（対象者だけ）</h3>'
+    + '<div class="row" style="margin-top:0">'
+    + '<label>性別 <select data-lgr="sex"><option value="">男女とも</option><option value="F"' + (r.sex === "F" ? " selected" : "") + '>女性だけ</option><option value="M"' + (r.sex === "M" ? " selected" : "") + ">男性だけ</option></select></label>"
+    + '<label>年齢 <input type="number" min="0" max="99" data-lgr="min" value="' + esc(r.min) + '" style="width:60px">歳以上</label>'
+    + '<label><input type="number" min="0" max="99" data-lgr="max" value="' + esc(r.max) + '" style="width:60px">歳以下</label>'
+    + '<label><input type="checkbox" data-lgr="part"' + (r.part ? " checked" : "") + "> 生活習慣病健診の対象外の身分（" + esc(state.seikatsuExclude.join("、") || "なし") + "）を除く</label></div>"
+    + '<div class="row"><label>入力締切日 <input type="date" id="lgDeadline" value="' + esc(g.deadline || "") + '"></label>'
+    + '<button class="btn primary" id="lgRosterBtn">名簿CSVを出力</button></div>'
+    + '<p class="hint" id="lgRosterInfo">' + (state.employees.length
+        ? "対象者 <b>" + tg.length + "名</b>（名簿 " + state.employees.length + "名のうち。年齢は年齢の基準日 " + esc(state.baseDate ? fmtDateSlash(state.baseDate) : "") + " の時点）"
+          + (noPw ? '　<span class="warn-t">パスワードが空の人 ' + noPw + "名（名簿の「パスワード」の列を「１. 名簿の読込」の列の対応付けで選んでください）</span>" : "")
+        : "名簿を読み込むと、対象者の人数が出ます。") + "<br>"
+    + "表示順は所属コード・職員番号の順に 1 から付けます。出力する前に、システム1・3（所属名が4列目）か、システム2・4（所属名が最後）かを聞きます。</p></div>";
+  h += '<div class="lgcol"><h3>リストCSV（予約の選択肢）</h3>'
+    + '<p class="hint" style="margin-top:0">毎年、日程に合わせて直してください（この内容はこのパソコンに残り、次の年も使えます）。選択可能数が空欄の行は「-1」（人数の制限なし）で出力します。</p>'
+    + '<div class="row" style="margin-top:0"><label>ID（表示順）の始まり <select id="lgStart"><option value="0"' + (+g.start === 0 ? " selected" : "") + '>0</option><option value="1"' + (+g.start === 1 ? " selected" : "") + ">1</option></select></label>"
+    + '<button class="btn primary" id="lgListBtn">リストCSVを出力</button><span class="hint">' + lgListRows(lgKid).length + "行</span></div>"
+    + '<details class="grpbox"><summary>時間帯をまとめて追加する</summary><div class="row">'
+    + (fu ? "" : '<label>日付 <input type="date" id="lgsDate"></label>')
+    + '<label>' + (fu ? "年齢区分" : "男・女") + ' <input type="text" id="lgsLabel" style="width:90px" placeholder="' + (fu ? "35歳以上" : "男") + '"></label>'
+    + '<label>受付 <input type="text" id="lgsFrom" style="width:60px" placeholder="7:00">～<input type="text" id="lgsTo" style="width:60px" placeholder="9:55"></label>'
+    + '<label>1枠 <input type="number" id="lgsStep" value="15" style="width:55px">分</label>'
+    + '<label>選択可能数 <input type="number" id="lgsCap" value="6" style="width:55px"></label>'
+    + '<button class="btn" id="lgsAdd">リストの最後に追加</button></div>'
+    + '<p class="hint">例）' + esc(lgSlotText(lgKid, new Date(2026, 9, 6), fu ? "35歳以上" : "男", 420, 435)) + "　…のように、1枠ずつの行を作ります。最後の枠は受付の終わりの時刻までになります。</p></details>"
+    + '<details class="grpbox"><summary>Excelから貼り付けて置き換える</summary>'
+    + '<p class="hint">Excelの「リスト」と「選択可能数」の2列を選んでコピーし、下に貼り付けて「置き換える」を押します（ID の列を含めて3列でもかまいません）。</p>'
+    + '<textarea id="lgPaste" rows="5" style="width:100%"></textarea><div class="row"><button class="btn" id="lgPasteBtn">リストを置き換える</button><button class="btn" id="lgResetBtn">例の内容に戻す</button></div></details>'
+    + '<div class="lgscroll"><table class="lgtbl"><thead><tr><th>ID</th><th>リスト（テキスト）</th><th>選択可能数</th><th></th></tr></thead><tbody>'
+    + g.list.map(function(x, i){
+        return "<tr><td>" + (+g.start + i) + '</td><td><input type="text" data-lgt="' + i + '" value="' + esc(x.text) + '"></td>'
+          + '<td><input type="number" data-lgc="' + i + '" value="' + esc(x.cap === -1 ? "" : x.cap) + '" placeholder="制限なし" style="width:84px"></td>'
+          + '<td class="nowrap"><button class="btn sm" data-lgup="' + i + '" title="上へ"' + (i ? "" : " disabled") + '>↑</button><button class="btn sm" data-lgins="' + i + '" title="この下に行を足す">＋</button><button class="btn sm" data-lgdel="' + i + '" title="この行を消す">×</button></td></tr>';
+      }).join("")
+    + '</tbody></table></div><div class="row"><button class="btn" id="lgAddRow">行を足す</button></div></div>';
+  $("lgBody").innerHTML = h;
+}
+function lgSave(re){ try{ saveSettings(); }catch(e){} if(re) renderLg(); }
+$("lgKenshin").addEventListener("change", function(){ lgKid = this.value; renderLg(); });
+$("lgBody").addEventListener("change", function(ev){
+  var t = ev.target, g = lgOf(lgKid), d = t.dataset;
+  if(d.lgr){ g.rule = g.rule || {}; g.rule[d.lgr] = d.lgr === "part" ? t.checked : t.value; lgSave(true); return; }
+  if(d.lgt != null){ g.list[+d.lgt].text = t.value; lgSave(false); return; }
+  if(d.lgc != null){ g.list[+d.lgc].cap = t.value === "" ? -1 : parseInt(t.value, 10); lgSave(false); return; }
+  if(t.id === "lgDeadline"){ g.deadline = t.value; lgSave(false); return; }
+  if(t.id === "lgStart"){ g.start = +t.value; lgSave(true); }
+});
+$("lgBody").addEventListener("click", function(ev){
+  var t = ev.target, g = lgOf(lgKid), d = t.dataset, i;
+  if(d.lgup != null){ i = +d.lgup; if(i > 0){ var x = g.list.splice(i, 1)[0]; g.list.splice(i - 1, 0, x); lgSave(true); } return; }
+  if(d.lgins != null){ g.list.splice(+d.lgins + 1, 0, { text:"", cap:-1 }); lgSave(true); return; }
+  if(d.lgdel != null){ g.list.splice(+d.lgdel, 1); lgSave(true); return; }
+  if(t.id === "lgAddRow"){ g.list.push({ text:"", cap:-1 }); lgSave(true); return; }
+  if(t.id === "lgsAdd"){
+    var res = lgMakeSlots(lgKid, { date:$("lgsDate") ? $("lgsDate").value : "", label:$("lgsLabel").value, from:$("lgsFrom").value,
+                                   to:$("lgsTo").value, step:$("lgsStep").value, cap:$("lgsCap").value });
+    if(res.err){ toast(res.err, true); return; }
+    g.list = g.list.concat(res.rows); lgSave(true);
+    toast(res.rows.length + "行を追加しました（" + res.rows[0].text + " ～ " + res.rows[res.rows.length - 1].text + "）");
+    return;
+  }
+  if(t.id === "lgPasteBtn"){
+    var rows = $("lgPaste").value.split(/\r?\n/).map(function(l){ return l.split("\t"); }).filter(function(p){ return p.join("").trim(); });
+    if(!rows.length){ toast("貼り付けた内容がありません", true); return; }
+    var list = rows.map(function(p){
+      if(p.length >= 3 && /^\s*-?\d+\s*$/.test(toHankaku(p[0]))) p = p.slice(1);   // ID の列は除きます
+      var c = toHankaku(String(p[1] == null ? "" : p[1])).trim();
+      return { text:String(p[0]).trim(), cap:/^-?\d+$/.test(c) ? parseInt(c, 10) : -1 };
+    });
+    ask("リスト（" + g.list.length + "行）を、貼り付けた " + list.length + "行に置き換えます。よろしいですか？", function(){
+      g.list = list; lgSave(true); toast("リストを " + list.length + "行に置き換えました");
+    }, null, "置き換える");
+    return;
+  }
+  if(t.id === "lgResetBtn"){
+    ask("リストを例の内容に戻します（今のリストは消えます）。よろしいですか？", function(){
+      var df = defaultLg()[lgKid]; g.list = df.list; g.start = df.start; lgSave(true); toast("リストを例の内容に戻しました");
+    }, null, "戻す");
+    return;
+  }
+  if(t.id === "lgListBtn"){
+    var lr = lgListRows(lgKid);
+    if(!lr.length){ toast("リストが空です", true); return; }
+    lgDownload(lr, "リストCSV_" + nyuSourceOf(lgKid).name.replace(/（.*$/, "") + ".csv");
+    return;
+  }
+  if(t.id === "lgRosterBtn"){
+    if(!state.employees.length){ toast("先に「１. 名簿の読込」で名簿を読み込んでください", true); return; }
+    var tg = lgTargets(lgKid);
+    if(!tg.length){ toast("対象者がいません。性別・年齢の条件を確かめてください", true); return; }
+    if(!g.deadline){ toast("入力締切日を入れてください", true); $("lgDeadline").focus(); return; }
+    var nm = nyuSourceOf(lgKid).name.replace(/（.*$/, "");
+    var out = function(sys){ g.sys = sys; lgSave(false); lgDownload(lgRosterRows(lgKid, sys), "名簿CSV_" + nm + "_" + LG_SYS[sys].label + ".csv"); };
+    ask(nm + "の名簿CSV（対象者 " + tg.length + "名）を出力します。どのシステムに入れますか？\n\n"
+        + "システム1・3：職員番号・表示順・所属コード・所属名・氏名・パスワード・入力締切日\n"
+        + "システム2・4：職員番号・表示順・所属コード・氏名・パスワード・入力締切日・所属名"
+        + (g.sys ? "\n\n（前回は" + LG_SYS[g.sys].label + "で出力しました）" : ""),
+      function(){ out("13"); }, null, "システム1・3", { label:"システム2・4", fn:function(){ out("24"); } });
+  }
+});
 
 /* =========================================================================
    6. 対象者の判定
@@ -7570,6 +7851,7 @@ function init(){
       state.seikatsuExclude = saved.seikatsuExclude.join("、") === "パート時間額、パート日額" ? defaultSeikatsuExclude() : saved.seikatsuExclude;
     }
     if(saved && Array.isArray(saved.deptGroup)) state.deptGroup = saved.deptGroup;
+    if(saved && saved.lg && typeof saved.lg === "object") state.lg = saved.lg;
     if(saved && saved.layouts){
       ticketKenshin().forEach(function(k){
         if(saved.layouts[k.id] && Array.isArray(saved.layouts[k.id].fields)) state.layouts[k.id] = saved.layouts[k.id];

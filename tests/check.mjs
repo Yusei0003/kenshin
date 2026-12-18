@@ -645,6 +645,57 @@ ok(await ev(() => yearSheets()[0].rows.find(r => String(r[2]) === '1502')[yearSh
 await page.click('#carryTable button[data-carryoff="1502"]'); await wait(300); await yes();
 ok(await ev(() => !state.svCarry['1502'] && surveyRows().find(r => r.emp.empNo == '1502').st === 'exempt'), '  「継続をやめる」と一覧から外れ、今年度の免除は残る');
 
+section('予約システム（LGパソコン）に入れるCSV');
+await fresh(new Date(2026, 9, 7, 10, 0));
+await loadRoster(path.join(SAMPLE, '職員名簿_サンプル.xlsx'));
+ok(await ev(() => { const h = state.rawHeader; state.rawHeader = ['職員番号', '氏名', '予約パスワード']; autoMap(); const m = state.mapping.password; state.rawHeader = h; autoMap(); return m; }) === 2,
+   '名簿の「パスワード」の列を見つける');
+await ev(() => { state.employees.forEach((e, i) => { e.password = i === 0 ? '0123' : String(5000 + i); }); saveData();
+  window.__blob = null; window.downloadBlob = function (b, n) { window.__blob = { b, n }; }; });
+await page.click('nav button[data-page="p7"]'); await wait(300);
+const lgSj = async () => ev(async () => { const x = window.__blob; if (!x) return null;
+  const u = new Uint8Array(await x.b.arrayBuffer()), t = new TextDecoder('shift_jis').decode(u);
+  return { n: x.n, t, rows: t.replace(/\r\n$/, '').split('\r\n').map(l => l.split(',')), crlf: !/[^\r]\n/.test(t), wave: u.some((v, i) => v === 0x81 && u[i + 1] === 0x60) }; });
+const lg0 = await ev(() => ({ n: lgTargets('i').length, want: state.employees.filter(e => e.age >= 35).length,
+  f: lgTargets('fujin').every(t => t.emp.sex === 'F' && t.emp.age >= 20), fn: lgTargets('fujin').length,
+  s: lgTargets('seikatsu').length, sw: state.employees.filter(e => !seikatsuExcludedBy(e)).length }));
+ok(lg0.n === lg0.want && lg0.n > 0 && lg0.f && lg0.fn > 0 && lg0.s === lg0.sw, '対象者：胃がん35歳以上・婦人は女性20歳以上・生活習慣病はパート時間額・日額を除く全員', lg0);
+await page.click('#lgRosterBtn'); await wait(300);
+ok(!(await ev(() => window.__blob)) && !(await page.isVisible('#askDlg')), '  入力締切日が空のときは出力しない');
+await page.fill('#lgDeadline', '2027-01-15'); await page.dispatchEvent('#lgDeadline', 'change'); await wait(200);
+await page.click('#lgRosterBtn'); await wait(300);
+ok(/どのシステム/.test(await page.textContent('#askBody')) && await page.isVisible('#askAlt'), '  出力する前に、システム1・3か2・4かを聞く');
+await page.click('#askAlt'); await wait(400);
+const lg24 = await lgSj();
+const lgOrd = await ev(() => lgTargets('i').map(t => t.emp));
+ok(lg24 && lg24.n === '名簿CSV_胃がん検診_システム2・4.csv' && lg24.rows.length === lg0.n && lg24.crlf && lg24.rows.every(r => r.length === 7)
+   && lg24.rows.every((r, i) => r[0] === String(+lgOrd[i].empNo) && r[1] === String(i + 1) && r[3] === lgOrd[i].name && r[5] === '2027/01/15' && r[6] === lgOrd[i].deptName),
+   '  システム2・4：職員番号・表示順・所属コード・氏名・パスワード・入力締切日・所属名（Shift_JIS・見出しなし・CRLF）', lg24 && lg24.rows.slice(0, 2));
+await ev(() => { window.__blob = null; });
+await page.click('#lgRosterBtn'); await wait(300); await yes();
+const lg13 = await lgSj();
+ok(lg13 && lg13.n === '名簿CSV_胃がん検診_システム1・3.csv' && lg13.rows.every((r, i) => r[3] === lgOrd[i].deptName && r[4] === lgOrd[i].name && r[6] === '2027/01/15')
+   && lg13.rows.some(r => r[5] === '0123'), '  システム1・3：所属名が4列目。パスワードは名簿のまま（先頭の0も残す）', lg13 && lg13.rows.slice(0, 2));
+await ev(() => { window.__blob = null; });
+await page.click('#lgListBtn'); await wait(300);
+const lgl = await lgSj();
+ok(lgl && lgl.n === 'リストCSV_胃がん検診.csv' && lgl.rows.length === 51 && lgl.rows[0].join() === '1,派遣元自治体で受診,-1'
+   && lgl.rows[3].join() === '4,【男】6日（火） 7：00～7：15,6' && lgl.wave, 'リストCSV：例の内容（ID・リスト・選択可能数）を Shift_JIS で出力', lgl && lgl.rows.slice(0, 4));
+// 婦人検診：時間帯をまとめて追加・選択可能数を直す
+await page.selectOption('#lgKenshin', 'fujin'); await wait(200);
+await page.click('#lgBody details summary >> nth=0'); await wait(100);
+await page.fill('#lgsLabel', '35歳以上'); await page.fill('#lgsFrom', '15:00'); await page.fill('#lgsTo', '15:40'); await page.fill('#lgsStep', '15'); await page.fill('#lgsCap', '3');
+await page.click('#lgsAdd'); await wait(300);
+const lgf = await ev(() => lgListRows('fujin').slice(-3).map(r => r.join()));
+ok(lgf.join('|') === '24,15：00～15：15（35歳以上）,3|25,15：15～15：30（35歳以上）,3|26,15：30～15：40（35歳以上）,3', '  時間帯をまとめて追加（例と同じ書き方・最後の枠は終わりの時刻まで）', lgf);
+await page.fill('#lgBody input[data-lgc="1"]', ''); await page.dispatchEvent('#lgBody input[data-lgc="1"]', 'change'); await wait(200);
+await page.click('#lgBody button[data-lgdel="2"]'); await wait(200);
+const lgf2 = await ev(() => lgListRows('fujin').slice(0, 3).map(r => r.join()));
+ok(lgf2.join('|') === '0,受診しない,-1|1,09：30～09：45（35歳以上）,-1|2,10：00～10：15（35歳以上）,10', '  表で選択可能数を空欄（制限なし）にしたり、行を消したりできる', lgf2);
+await page.reload(); await wait(800);
+ok(await ev(() => lgOf('fujin').list.length === 26 && lgOf('i').deadline === '2027-01-15' && lgOf('i').sys === '13' && state.employees[0].password === '0123'),
+   '  リスト・入力締切日・前回のシステム・パスワードは、開き直しても残る');
+
 section('バックアップ（別名で保存・復元・パスワード）');
 await fresh(new Date(2026, 9, 7, 10, 0));
 await loadRoster(path.join(SAMPLE, '職員名簿_サンプル.xlsx'));
