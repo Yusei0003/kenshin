@@ -3529,7 +3529,8 @@ function settingsObj(){
     nyuSig: state.nyuSig || {},
     seikatsuExclude: state.seikatsuExclude,
     deptGroup: state.deptGroup,
-    lg: state.lg
+    lg: state.lg,
+    lgVer: LG_VER
   };
 }
 
@@ -3751,6 +3752,7 @@ function renderSaveInfo(){
      システム2・4：職員番号, 表示順, 所属コード, 氏名, パスワード, 入力締切日, 所属名
    リストCSVはどのシステムも同じ：ID（表示順）, リスト, 選択可能数（-1 は制限なし）
    ========================================================================= */
+var LG_VER = 2;   // 予約システム用CSVの設定の版（初期値を変えたときに上げます）
 var LG_SYS = {
   "13": { label:"システム1・3", cols:["empNo", "order", "deptCode", "deptName", "name", "password", "deadline"] },
   "24": { label:"システム2・4", cols:["empNo", "order", "deptCode", "name", "password", "deadline", "deptName"] }
@@ -3763,8 +3765,8 @@ function defaultLg(){
     seikatsu: { start:1, text:"1月13日（男） 9：00～9：15\t9\n1月13日（男） 9：15～9：30\t9\n1月13日（男） 9：30～9：45\t9\n1月13日（男） 9：45～10：00\t9\n1月13日（男） 10：00～10：15\t9\n1月13日（男） 10：15～10：30\t9\n1月13日（男） 10：30～10：45\t9\n1月13日（男） 10：45～11：00\t9\n1月13日（男） 11：00～11：15\t9\n1月13日（男） 11：15～11：30\t5\n1月13日（女） 13：00～13：15\t9\n1月13日（女） 13：15～13：30\t9\n1月13日（女） 13：30～13：45\t9\n1月13日（女） 13：45～14：00\t9\n1月13日（女） 14：00～14：15\t9\n1月13日（女） 14：15～14：30\t9\n1月14日（女） 9：00～9：15\t9\n1月14日（女） 9：15～9：30\t9\n1月14日（女） 9：30～9：45\t9\n1月14日（女） 9：45～10：00\t9\n1月14日（女） 10：00～10：15\t9\n1月14日（女） 10：15～10：30\t9\n1月14日（女） 10：30～10：45\t9\n1月14日（女） 10：45～11：00\t9\n1月14日（女） 11：00～11：15\t9\n1月14日（女） 11：15～11：30\t5\n1月14日（男） 13：00～13：15\t9\n1月14日（男） 13：15～13：30\t9\n1月14日（男） 13：30～13：45\t9\n1月14日（男） 13：45～14：00\t9\n1月14日（男） 14：00～14：15\t9\n1月14日（男） 14：15～14：30\t9\n1月15日（男） 9：00～9：15\t9\n1月15日（男） 9：15～9：30\t9\n1月15日（男） 9：30～9：45\t9\n1月15日（男） 9：45～10：00\t9\n1月15日（男） 10：00～10：15\t9\n1月15日（男） 10：15～10：30\t9\n1月15日（男） 10：30～10：45\t9\n1月15日（男） 10：45～11：00\t9\n1月15日（男） 11：00～11：15\t9\n1月15日（男） 11：15～11：30\t5\n1月15日（女） 13：00～13：15\t9\n1月15日（女） 13：15～13：30\t9\n1月15日（女） 13：30～13：45\t9\n1月15日（女） 13：45～14：00\t9\n1月15日（女） 14：00～14：15\t9\n1月15日（女） 14：15～14：30\t9\n受診しない\t-1" }
   };
   var rule = {
-    i:        { sex:"",  min:35, max:"", part:false },
-    fujin:    { sex:"F", min:20, max:"", part:false },
+    i:        { sex:"",  min:35, max:"", part:true },   // パートで時間額・日額の人は、どの検診も対象外です
+    fujin:    { sex:"F", min:20, max:"", part:true },
     seikatsu: { sex:"",  min:"", max:"", part:true }
   };
   var o = {};
@@ -7851,7 +7853,11 @@ function init(){
       state.seikatsuExclude = saved.seikatsuExclude.join("、") === "パート時間額、パート日額" ? defaultSeikatsuExclude() : saved.seikatsuExclude;
     }
     if(saved && Array.isArray(saved.deptGroup)) state.deptGroup = saved.deptGroup;
-    if(saved && saved.lg && typeof saved.lg === "object") state.lg = saved.lg;
+    if(saved && saved.lg && typeof saved.lg === "object"){
+      state.lg = saved.lg;
+      /* 2：胃がん検診・婦人検診も、パートで時間額・日額の人を除くのを初期値にした */
+      if((saved.lgVer || 1) < 2) ["i", "fujin"].forEach(function(k){ if(state.lg[k] && state.lg[k].rule) state.lg[k].rule.part = true; });
+    }
     if(saved && saved.layouts){
       ticketKenshin().forEach(function(k){
         if(saved.layouts[k.id] && Array.isArray(saved.layouts[k.id].fields)) state.layouts[k.id] = saved.layouts[k.id];

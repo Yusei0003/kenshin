@@ -656,10 +656,13 @@ await page.click('nav button[data-page="p7"]'); await wait(300);
 const lgSj = async () => ev(async () => { const x = window.__blob; if (!x) return null;
   const u = new Uint8Array(await x.b.arrayBuffer()), t = new TextDecoder('shift_jis').decode(u);
   return { n: x.n, t, rows: t.replace(/\r\n$/, '').split('\r\n').map(l => l.split(',')), crlf: !/[^\r]\n/.test(t), wave: u.some((v, i) => v === 0x81 && u[i + 1] === 0x60) }; });
-const lg0 = await ev(() => ({ n: lgTargets('i').length, want: state.employees.filter(e => e.age >= 35).length,
-  f: lgTargets('fujin').every(t => t.emp.sex === 'F' && t.emp.age >= 20), fn: lgTargets('fujin').length,
+const lgPart = await ev(() => { const e = state.employees.find(x => x.sex === 'F' && x.age >= 35); const before = e.empType; e.empType = 'パート（時間額）'; return { no: e.empNo, before }; });
+const lg0 = await ev(() => ({ n: lgTargets('i').length, want: state.employees.filter(e => e.age >= 35 && !seikatsuExcludedBy(e)).length,
+  f: lgTargets('fujin').every(t => t.emp.sex === 'F' && t.emp.age >= 20 && !seikatsuExcludedBy(t.emp)), fn: lgTargets('fujin').length,
+  part: state.employees.filter(e => seikatsuExcludedBy(e) && e.age >= 35).length,
   s: lgTargets('seikatsu').length, sw: state.employees.filter(e => !seikatsuExcludedBy(e)).length }));
-ok(lg0.n === lg0.want && lg0.n > 0 && lg0.f && lg0.fn > 0 && lg0.s === lg0.sw, '対象者：胃がん35歳以上・婦人は女性20歳以上・生活習慣病はパート時間額・日額を除く全員', lg0);
+ok(lg0.n === lg0.want && lg0.n > 0 && lg0.part > 0 && lg0.f && lg0.fn > 0 && lg0.s === lg0.sw, '対象者：胃がん35歳以上・婦人は女性20歳以上・生活習慣病は全員（どれもパートで時間額・日額の人を除く）', lg0);
+await ev(u => { state.employees.find(x => x.empNo === u.no).empType = u.before; }, lgPart);
 await page.click('#lgRosterBtn'); await wait(300);
 ok(!(await ev(() => window.__blob)) && !(await page.isVisible('#askDlg')), '  入力締切日が空のときは出力しない');
 await page.fill('#lgDeadline', '2027-01-15'); await page.dispatchEvent('#lgDeadline', 'change'); await wait(200);
@@ -668,7 +671,7 @@ ok(/どのシステム/.test(await page.textContent('#askBody')) && await page.i
 await page.click('#askAlt'); await wait(400);
 const lg24 = await lgSj();
 const lgOrd = await ev(() => lgTargets('i').map(t => t.emp));
-ok(lg24 && lg24.n === '名簿CSV_胃がん検診_システム2・4.csv' && lg24.rows.length === lg0.n && lg24.crlf && lg24.rows.every(r => r.length === 7)
+ok(lg24 && lg24.n === '名簿CSV_胃がん検診_システム2・4.csv' && lg24.rows.length === lgOrd.length && lg24.crlf && lg24.rows.every(r => r.length === 7)
    && lg24.rows.every((r, i) => r[0] === String(+lgOrd[i].empNo) && r[1] === String(i + 1) && r[3] === lgOrd[i].name && r[5] === '2027/01/15' && r[6] === lgOrd[i].deptName),
    '  システム2・4：職員番号・表示順・所属コード・氏名・パスワード・入力締切日・所属名（Shift_JIS・見出しなし・CRLF）', lg24 && lg24.rows.slice(0, 2));
 await ev(() => { window.__blob = null; });
@@ -693,6 +696,9 @@ await page.click('#lgBody button[data-lgdel="2"]'); await wait(200);
 const lgf2 = await ev(() => lgListRows('fujin').slice(0, 3).map(r => r.join()));
 ok(lgf2.join('|') === '0,受診しない,-1|1,09：30～09：45（35歳以上）,-1|2,10：00～10：15（35歳以上）,10', '  表で選択可能数を空欄（制限なし）にしたり、行を消したりできる', lgf2);
 await page.reload(); await wait(800);
+await ev(() => { const st = JSON.parse(localStorage.getItem('kenshin.settings.v1')); st.lgVer = 1; st.lg.i.rule.part = false; localStorage.setItem('kenshin.settings.v1', JSON.stringify(st)); });
+await page.reload(); await wait(800);
+ok(await ev(() => lgOf('i').rule.part === true && lgOf('i').deadline === '2027-01-15'), '  前の版の設定でも、胃がん・婦人はパートで時間額・日額の人を除く形に直る');
 ok(await ev(() => lgOf('fujin').list.length === 26 && lgOf('i').deadline === '2027-01-15' && lgOf('i').sys === '13' && state.employees[0].password === '0123'),
    '  リスト・入力締切日・前回のシステム・パスワードは、開き直しても残る');
 
